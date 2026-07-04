@@ -1,6 +1,7 @@
 CPPFLAGS+= -D_DEFAULT_SOURCE
 CFLAGS+= -O2 -std=c99 -Wall -Wpointer-arith -I../ -I./cJSON
-LDFLAGS+= -lm ../libcmsgpack.a
+LDFLAGS+= ../libcmsgpack.a
+LDLIBS += -lm
 
 all: mp2json json2mp
 

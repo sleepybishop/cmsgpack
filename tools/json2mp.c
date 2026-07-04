@@ -7,62 +7,59 @@
 #include <math.h>
 
 #include "cJSON.h"
-#include "msgpack.h"
+#include "cmsgpack.h"
 
-static mp_node *to_mp(cJSON *item, int recurse) {
-  mp_node *newitem, *newchild, *nptr = 0;
+static cmsgpack *to_mp(cJSON *item, int recurse) {
+  cmsgpack *newitem = NULL, *newchild, *nptr = 0;
   cJSON *cptr;
 
   if (!item)
     return 0;
 
-  newitem = msgpack_create_nil();
-
   switch (item->type & (~cJSON_IsReference)) {
   case cJSON_NULL: {
-    newitem->type = MP_NIL;
+    newitem = cmsgpack_create_nil();
     break;
   }
   case cJSON_False: {
-    newitem->type = MP_BOOL;
-    newitem->number.intval = 0;
+    newitem = cmsgpack_create_false();
     break;
   }
   case cJSON_True: {
-    newitem->type = MP_BOOL;
-    newitem->number.intval = 1;
+    newitem = cmsgpack_create_true();
     break;
   }
   case cJSON_Number: {
-    double d = item->valuedouble;
-    if (fabs(((double)item->valueint) - d) <= DBL_EPSILON && d <= INT_MAX &&
-        d >= INT_MIN) {
-      newitem->type = MP_INT;
-      newitem->number.intval = item->valueint;
-    } else {
-      newitem->type = MP_FLT;
-      newitem->number.doubleval = item->valuedouble;
-    }
+    newitem = cmsgpack_create_number(item->valuedouble);
     break;
   }
   case cJSON_String: {
-    newitem->type = MP_STR;
-    newitem->data = (unsigned char *)strdup(item->valuestring);
-    newitem->number.intval = strlen(item->valuestring);
+    newitem = cmsgpack_create_string(item->valuestring);
     break;
   }
   case cJSON_Array: {
-    newitem->type = MP_ARR;
+    newitem = cmsgpack_create_array();
     break;
   }
   case cJSON_Object: {
-    newitem->type = MP_MAP;
+    newitem = cmsgpack_create_map();
+    break;
+  }
+  default: {
+    newitem = cmsgpack_create_nil();
     break;
   }
   }
 
+  if (!newitem)
+    return 0;
+
   if (item->string) {
-    newitem->key = msgpack_create_string(item->string);
+    newitem->key = cmsgpack_create_string(item->string);
+    if (!newitem->key) {
+      cmsgpack_delete(newitem);
+      return 0;
+    }
   }
 
   if (!recurse)
@@ -72,11 +69,12 @@ static mp_node *to_mp(cJSON *item, int recurse) {
   while (cptr) {
     newchild = to_mp(cptr, 1);
     if (!newchild) {
-      msgpack_free(newitem);
+      cmsgpack_delete(newitem);
       return 0;
     }
     if (nptr) {
-      nptr->next = newchild, newchild->prev = nptr;
+      nptr->next = newchild;
+      newchild->prev = nptr;
       nptr = newchild;
     } else {
       newitem->child = newchild;
@@ -101,15 +99,10 @@ int main(int argc, char *argv[]) {
 
   json = cJSON_Parse(buf);
   if (json) {
-    mp_node *mp = to_mp(json, 1);
+    cmsgpack *mp = to_mp(json, 1);
     if (mp) {
-      size_t len = 0;
-      void *buf = msgpack_pack(mp, &len);
-      if (buf) {
-        fwrite(buf, 1, len, stdout);
-        free(buf);
-      }
-      msgpack_free(mp);
+      cmsgpack_encode(mp, stdout);
+      cmsgpack_delete(mp);
     }
     cJSON_Delete(json);
   }

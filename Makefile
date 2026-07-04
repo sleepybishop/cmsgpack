@@ -1,21 +1,26 @@
-OBJECTS=\
-msgpack.o
+SOURCES=\
+cmsgpack.c
 
-CPPFLAGS += -D_DEFAULT_SOURCE
-CFLAGS += -O2 -std=c99 -Wall -Wpointer-arith
+CPPFLAGS = -D_DEFAULT_SOURCE
+CFLAGS   = -Wall -std=c99 -fms-extensions -O3
+LDFLAGS  = -lm
+
+%.o: %.c
+	@echo "[CC] $@"
+	@$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@ 
+
+OBJECTS=$(SOURCES:%.c=%.o)
 
 all: libcmsgpack.a
 
 libcmsgpack.a: $(OBJECTS)
 	$(AR) rcs $@ $(OBJECTS)
 
-.PHONY: clean indent scan
 clean:
-	$(RM) mp2json json2mp *.o *.a
+	@echo "[CLEAN]"
+	@$(RM) *.o *.a
 
 indent:
 	clang-format -style=LLVM -i *.c *.h
 
-scan:
-	scan-build $(MAKE) clean all
 
