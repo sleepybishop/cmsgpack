@@ -1,7 +1,9 @@
 #ifndef CMSGPACK_H
 #define CMSGPACK_H
 
+#include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -19,6 +21,10 @@ extern "C" {
 #define CMSGPACK_EXT 8
 
 #define CMSGPACK_REF 256
+/* Integer payload is stored in valueuint rather than valueint. */
+#define CMSGPACK_UINT 512
+
+typedef struct cmsgpack_arena cmsgpack_arena_t;
 
 /* node structure: */
 typedef struct cmsgpack {
@@ -28,23 +34,17 @@ typedef struct cmsgpack {
   struct cmsgpack
       *child; /* An array or map item will have a child pointer pointing to a
                  chain of the items in the array/map. */
-  struct cmsgpack *key; /* The item's key, if this item is the child of, or is
-                           in the list of subitems of an map. */
+  struct cmsgpack *key; /* The item's key when this item belongs to a map. */
 
-  uint8_t type; /* The type of the item, as above. */
-  uint8_t
-      ext_type; /* The type of the extended data block if type==CMSGPACK_EXT */
+  int type; /* Base type plus flags such as CMSGPACK_REF/CMSGPACK_UINT. */
+  int8_t ext_type; /* Extension type when type==CMSGPACK_EXT. */
 
-  union {
-    char *valuestring; /* The item's string, if type==CMSGPACK_STRING */
-    void *valuebinary; /* The item's string, if type==CMSGPACK_BINARY */
-  };
+  char *valuestring; /* UTF-8 bytes plus a convenience trailing NUL. */
+  void *valuebinary; /* Binary or extension payload. */
 
-  union {
-    int64_t valueint;
-    uint64_t valueuint; /* The item's number, if type==CMSGPACK_INT */
-    double valuedouble; /* The item's number, if type==CMSGPACK_FLOAT */
-  };
+  int64_t valueint;
+  uint64_t valueuint; /* Unsigned integer, or string/binary/ext byte length. */
+  double valuedouble; /* The item's number, if type==CMSGPACK_FLOAT */
 } cmsgpack;
 
 typedef struct cmsgpack_hooks {
@@ -54,21 +54,32 @@ typedef struct cmsgpack_hooks {
 
 /* hooks for custom allocators */
 extern void cmsgpack_init_hooks(cmsgpack_hooks *hooks);
+/* Release memory returned by cmsgpack_print or other allocator-backed APIs. */
+extern void cmsgpack_free(void *ptr);
 
 /* Arena Allocator API */
-typedef struct cmsgpack_arena cmsgpack_arena_t;
 extern cmsgpack_arena_t *cmsgpack_arena_create(size_t default_block_capacity);
 extern void cmsgpack_arena_destroy(cmsgpack_arena_t *arena);
+/* Selects the arena used by subsequent allocations in the calling thread.
+ * Objects allocated from an arena become invalid when that arena is destroyed.
+ * cmsgpack_delete may be called before destruction, but individual arena
+ * allocations are reclaimed only by cmsgpack_arena_destroy. */
 extern void cmsgpack_use_arena(cmsgpack_arena_t *arena);
 
 /* Supply a block of msgpack, and this returns a cmsgpack object you can
  * interrogate. Call cmsgpack_delete when finished. */
 extern cmsgpack *cmsgpack_parse(const unsigned char *value, size_t len);
-/* Render a cmsgpack entity to text for transfer/storage. Free when finished. */
+/* Render a cmsgpack entity to text for transfer/storage. Release the result
+ * with cmsgpack_free when finished. */
 extern char *cmsgpack_print(cmsgpack *item);
-/* Render a cmsgpack entity to binary for transfer/storage. Free when finished.
- */
-void cmsgpack_encode(cmsgpack *item, FILE *stream);
+extern char *cmsgpack_print_unformatted(cmsgpack *item);
+extern const unsigned char *cmsgpack_get_error_ptr(void);
+/* Encode an entity to a stream. This compatibility entry point ignores write
+ * failures; new code should use cmsgpack_encode_checked. */
+extern void cmsgpack_encode(cmsgpack *item, FILE *stream);
+/* Checked encoder variant. Returns non-zero only when the complete value was
+ * written successfully. */
+extern int cmsgpack_encode_checked(const cmsgpack *item, FILE *stream);
 
 /* Delete a cmsgpack entity and all subentities. */
 extern void cmsgpack_delete(cmsgpack *c);
@@ -90,8 +101,12 @@ extern cmsgpack *cmsgpack_create_true(void);
 extern cmsgpack *cmsgpack_create_false(void);
 extern cmsgpack *cmsgpack_create_bool(int b);
 extern cmsgpack *cmsgpack_create_number(double num);
+extern cmsgpack *cmsgpack_create_int(int64_t num);
+extern cmsgpack *cmsgpack_create_uint(uint64_t num);
+extern cmsgpack *cmsgpack_create_float(double num);
 extern cmsgpack *cmsgpack_create_string(const char *string);
 extern cmsgpack *cmsgpack_create_binary(const void *data, size_t len);
+extern cmsgpack *cmsgpack_create_ext(int8_t type, const void *data, size_t len);
 extern cmsgpack *cmsgpack_create_array(void);
 extern cmsgpack *cmsgpack_create_map(void);
 
@@ -102,17 +117,22 @@ extern cmsgpack *cmsgpack_create_double_array(const double *numbers, int count);
 extern cmsgpack *cmsgpack_create_string_array(const char **strings, int count);
 
 /* Append item to the specified array/map. */
-extern void cmsgpack_add_item_to_array(cmsgpack *array, cmsgpack *item);
-extern void cmsgpack_add_item_to_map(cmsgpack *map, const char *string,
-                                     cmsgpack *item);
+extern int cmsgpack_add_item_to_array(cmsgpack *array, cmsgpack *item);
+extern int cmsgpack_add_item_to_map(cmsgpack *map, const char *string,
+                                    cmsgpack *item);
 /* Append reference to item to the specified array/map. Use this when you want
  * to add an existing cmsgpack to a new cmsgpack, but don't want to corrupt your
  * existing cmsgpack. */
-extern void cmsgpack_add_item_ref_to_array(cmsgpack *array, cmsgpack *item);
-extern void cmsgpack_add_item_ref_to_map(cmsgpack *map, const char *string,
-                                         cmsgpack *item);
+extern int cmsgpack_add_item_ref_to_array(cmsgpack *array, cmsgpack *item);
+extern int cmsgpack_add_item_ref_to_map(cmsgpack *map, const char *string,
+                                        cmsgpack *item);
+/* Compatibility spellings used by the initial implementation. */
+extern int cmsgpack_add_item_reference_to_array(cmsgpack *array,
+                                                cmsgpack *item);
+extern int cmsgpack_add_item_reference_to_map(cmsgpack *map, const char *string,
+                                              cmsgpack *item);
 
-/* Remove/Detatch items from arrays/maps. */
+/* Remove/detach items from arrays/maps. */
 extern cmsgpack *cmsgpack_detach_item_from_array(cmsgpack *array, int which);
 extern void cmsgpack_delete_item_from_array(cmsgpack *array, int which);
 extern cmsgpack *cmsgpack_detach_item_from_map(cmsgpack *map,
@@ -120,10 +140,10 @@ extern cmsgpack *cmsgpack_detach_item_from_map(cmsgpack *map,
 extern void cmsgpack_delete_item_from_map(cmsgpack *map, const char *string);
 
 /* Update array items. */
-extern void cmsgpack_replace_item_in_array(cmsgpack *array, int which,
-                                           cmsgpack *newitem);
-extern void cmsgpack_replace_item_in_map(cmsgpack *map, const char *string,
-                                         cmsgpack *newitem);
+extern int cmsgpack_replace_item_in_array(cmsgpack *array, int which,
+                                          cmsgpack *newitem);
+extern int cmsgpack_replace_item_in_map(cmsgpack *map, const char *string,
+                                        cmsgpack *newitem);
 
 /* Duplicate a cmsgpack item */
 extern cmsgpack *cmsgpack_duplicate(cmsgpack *item, int recurse);
@@ -132,25 +152,20 @@ new memory that will need to be released. With recurse!=0, it will duplicate any
 children connected to the item. The item->next and ->prev pointers are always
 zero on return from Duplicate. */
 
-/* like parse but with options; allows you to require (and check) that the
- * cmsgpack is null terminated, and to retrieve the pointer to the final byte
- * parsed. */
+/* Parse one value and optionally return the first byte after that value. */
 extern cmsgpack *cmsgpack_parse2(const unsigned char *value, size_t len,
                                  const unsigned char **endptr);
 
-/* Macros for creating things quickly. */
-#define cmsgpack_add_nil_to_map(map, name)                                     \
-  cmsgpack_add_item_to_map(map, name, cmsgpack_create_nil())
-#define cmsgpack_add_true_to_map(map, name)                                    \
-  cmsgpack_add_item_to_map(map, name, cmsgpack_create_bool(1))
-#define cmsgpack_add_false_to_map(map, name)                                   \
-  cmsgpack_add_item_to_map(map, name, cmsgpack_create_bool(0))
-#define cmsgpack_add_bool_to_map(map, name, b)                                 \
-  cmsgpack_add_item_to_map(map, name, cmsgpack_create_bool(b))
-#define cmsgpack_add_number_to_map(map, name, n)                               \
-  cmsgpack_add_item_to_map(map, name, cmsgpack_create_number(n))
-#define cmsgpack_add_string_to_map(map, name, s)                               \
-  cmsgpack_add_item_to_map(map, name, cmsgpack_create_string(s))
+/* Create and add helpers. Return the new item, or NULL on failure. */
+extern cmsgpack *cmsgpack_add_nil_to_map(cmsgpack *map, const char *name);
+extern cmsgpack *cmsgpack_add_true_to_map(cmsgpack *map, const char *name);
+extern cmsgpack *cmsgpack_add_false_to_map(cmsgpack *map, const char *name);
+extern cmsgpack *cmsgpack_add_bool_to_map(cmsgpack *map, const char *name,
+                                          int value);
+extern cmsgpack *cmsgpack_add_number_to_map(cmsgpack *map, const char *name,
+                                            double value);
+extern cmsgpack *cmsgpack_add_string_to_map(cmsgpack *map, const char *name,
+                                            const char *value);
 
 /* Type checking macros/helpers for cJSON parity */
 #define cmsgpack_is_invalid(item) ((item) == NULL)
