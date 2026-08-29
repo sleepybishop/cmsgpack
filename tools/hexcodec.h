@@ -29,11 +29,12 @@
 
 #include <errno.h>
 #include <stddef.h>
+#include <stdint.h>
 
-// dest length must be greater than len*2
+/* dest length must be greater than len*2 */
 static inline void hex_encode(unsigned char *dest, unsigned char *src,
                               size_t len) {
-  static const char dec2hex[16] = "0123456789abcdef";
+  static const unsigned char dec2hex[] = "0123456789abcdef";
   unsigned char *ptr = dest;
   size_t i = 0;
 
@@ -43,19 +44,19 @@ static inline void hex_encode(unsigned char *dest, unsigned char *src,
   }
 }
 
-// src length must be multiples of two
-// dest length must be greater than len/2
+/* src length must be multiples of two */
+/* dest length must be greater than len/2 */
 static inline int hex_decode(char *dest, unsigned char *src, size_t len) {
-  static const char hex2dec[256] = {
+  static const int8_t hex2dec[256] = {
       -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
       -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
       -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
-      //  0  1  2  3  4  5  6  7  8  9
+      /* 0  1  2  3  4  5  6  7  8  9 */
       0, 1, 2, 3, 4, 5, 6, 7, 8, 9, -1, -1, -1, -1, -1, -1, -1,
-      //  A   B   C   D   E   F
+      /* a   b   c   d   e   f */
       10, 11, 12, 13, 14, 15, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
       -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
-      //  a   b   c   d   e   f
+      /* a   b   c   d   e   f */
       10, 11, 12, 13, 14, 15, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
       -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
       -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
@@ -68,14 +69,14 @@ static inline int hex_decode(char *dest, unsigned char *src, size_t len) {
   char *ptr = dest;
   size_t i = 0;
 
-  // invalid length
+  /* invalid length */
   if (len % 2) {
     errno = EINVAL;
     return -1;
   }
 
   for (; i < len; i += 2) {
-    // illegal byte sequence
+    /* illegal byte sequence */
     if (hex2dec[src[i]] == -1 || hex2dec[src[i + 1]] == -1) {
       errno = EILSEQ;
       return -1;

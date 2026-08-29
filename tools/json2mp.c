@@ -10,7 +10,7 @@
 #include "cmsgpack.h"
 
 static cmsgpack *to_mp(cJSON *item, int recurse) {
-  cmsgpack *newitem = NULL, *newchild, *nptr = 0;
+  cmsgpack *newitem = NULL, *newchild;
   cJSON *cptr;
 
   if (!item)
@@ -72,13 +72,10 @@ static cmsgpack *to_mp(cJSON *item, int recurse) {
       cmsgpack_delete(newitem);
       return 0;
     }
-    if (nptr) {
-      nptr->next = newchild;
-      newchild->prev = nptr;
-      nptr = newchild;
-    } else {
-      newitem->child = newchild;
-      nptr = newchild;
+    if (!cmsgpack_add_item_to_array(newitem, newchild)) {
+      cmsgpack_delete(newchild);
+      cmsgpack_delete(newitem);
+      return NULL;
     }
     cptr = cptr->next;
   }
@@ -86,26 +83,42 @@ static cmsgpack *to_mp(cJSON *item, int recurse) {
 }
 
 int main(int argc, char *argv[]) {
+  (void)argc;
+  (void)argv;
   char *buf = NULL, tmp[4096];
   size_t len = 0;
   cJSON *json = NULL;
   FILE *st = open_memstream(&buf, &len);
+  if (!st)
+    return 1;
 
-  while (!feof(stdin)) {
-    len += fread(tmp, 1, sizeof(tmp), stdin);
-    fwrite(tmp, 1, len, st);
+  size_t bytes_read;
+  while ((bytes_read = fread(tmp, 1, sizeof(tmp), stdin)) > 0) {
+    if (fwrite(tmp, 1, bytes_read, st) != bytes_read) {
+      fclose(st);
+      free(buf);
+      return 1;
+    }
   }
-  fclose(st);
+  if (ferror(stdin) || fclose(st) != 0) {
+    free(buf);
+    return 1;
+  }
 
   json = cJSON_Parse(buf);
-  if (json) {
-    cmsgpack *mp = to_mp(json, 1);
-    if (mp) {
-      cmsgpack_encode(mp, stdout);
-      cmsgpack_delete(mp);
-    }
-    cJSON_Delete(json);
+  if (!json) {
+    free(buf);
+    return 1;
   }
+  cmsgpack *mp = to_mp(json, 1);
+  if (!mp || !cmsgpack_encode_checked(mp, stdout)) {
+    cmsgpack_delete(mp);
+    cJSON_Delete(json);
+    free(buf);
+    return 1;
+  }
+  cmsgpack_delete(mp);
+  cJSON_Delete(json);
   if (buf)
     free(buf);
 
