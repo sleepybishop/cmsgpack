@@ -2,18 +2,19 @@ CPPFLAGS+= -D_DEFAULT_SOURCE
 CFLAGS+= -O2 -std=c99 -Wall -Wpointer-arith -I../ -I./cJSON
 LDFLAGS+= ../libcmsgpack.a
 LDLIBS += -lm
+CJSON_VERSION ?= v1.7.19
 
 all: mp2json json2mp
 
 cJSON:
-	git clone https://github.com/DaveGamble/cJSON
+	git clone --depth 1 --branch $(CJSON_VERSION) https://github.com/DaveGamble/cJSON
 
 cJSON/cJSON.h: cJSON
 cJSON/cJSON.o: cJSON
-	make -C cJSON
+	$(MAKE) -C cJSON
 
 ../libcmsgpack.a:
-	make -C ../
+	$(MAKE) -C ../
 
 mp2json.o: cJSON/cJSON.h
 json2mp.o: cJSON/cJSON.h
@@ -32,4 +33,3 @@ indent:
 
 scan:
 	scan-build $(MAKE) clean all
-
