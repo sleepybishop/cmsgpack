@@ -16,10 +16,9 @@ cJSON/cJSON.o: cJSON
 ../libcmsgpack.a:
 	$(MAKE) -C ../
 
-mp2json.o: cJSON/cJSON.h
 json2mp.o: cJSON/cJSON.h
 
-mp2json: mp2json.o ../libcmsgpack.a cJSON/cJSON.o
+mp2json: mp2json.o ../libcmsgpack.a
 
 json2mp: json2mp.o ../libcmsgpack.a cJSON/cJSON.o
 
@@ -29,7 +28,7 @@ clean:
 	$(RM) -rf cJSON
 
 indent:
-	clang-format -style=LLVM -i *.c *.h
+	clang-format -style=LLVM -i *.c
 
 scan:
 	scan-build $(MAKE) clean all

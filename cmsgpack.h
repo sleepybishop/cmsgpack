@@ -80,6 +80,12 @@ extern void cmsgpack_encode(cmsgpack *item, FILE *stream);
 /* Checked encoder variant. Returns non-zero only when the complete value was
  * written successfully. */
 extern int cmsgpack_encode_checked(const cmsgpack *item, FILE *stream);
+/* compute encoded byte length of item, or 0 if invalid or overflowing */
+extern size_t cmsgpack_encode_size(const cmsgpack *item);
+/* encode item directly into dst; returns bytes written, or 0 on invalid item or
+ * insufficient capacity (dst may be partially written on failure) */
+extern size_t cmsgpack_encode_buffer(const cmsgpack *item, unsigned char *dst,
+                                     size_t cap);
 
 /* Delete a cmsgpack entity and all subentities. */
 extern void cmsgpack_delete(cmsgpack *c);
@@ -155,6 +161,16 @@ zero on return from Duplicate. */
 /* Parse one value and optionally return the first byte after that value. */
 extern cmsgpack *cmsgpack_parse2(const unsigned char *value, size_t len,
                                  const unsigned char **endptr);
+/* parse one value while bounding total allocated DOM nodes (0 = unlimited;
+ * each map entry counts as two nodes for its key and value) */
+extern cmsgpack *cmsgpack_parse_bounded(const unsigned char *value, size_t len,
+                                        size_t max_nodes,
+                                        const unsigned char **endptr);
+
+/* extract signed/unsigned 64-bit integers regardless of CMSGPACK_UINT storage;
+ * return non-zero on success, 0 on type mismatch or range overflow */
+extern int cmsgpack_get_int(const cmsgpack *item, int64_t *out);
+extern int cmsgpack_get_uint(const cmsgpack *item, uint64_t *out);
 
 /* Create and add helpers. Return the new item, or NULL on failure. */
 extern cmsgpack *cmsgpack_add_nil_to_map(cmsgpack *map, const char *name);
@@ -162,10 +178,18 @@ extern cmsgpack *cmsgpack_add_true_to_map(cmsgpack *map, const char *name);
 extern cmsgpack *cmsgpack_add_false_to_map(cmsgpack *map, const char *name);
 extern cmsgpack *cmsgpack_add_bool_to_map(cmsgpack *map, const char *name,
                                           int value);
+extern cmsgpack *cmsgpack_add_int_to_map(cmsgpack *map, const char *name,
+                                         int64_t value);
+extern cmsgpack *cmsgpack_add_uint_to_map(cmsgpack *map, const char *name,
+                                          uint64_t value);
 extern cmsgpack *cmsgpack_add_number_to_map(cmsgpack *map, const char *name,
                                             double value);
 extern cmsgpack *cmsgpack_add_string_to_map(cmsgpack *map, const char *name,
                                             const char *value);
+extern cmsgpack *cmsgpack_add_binary_to_map(cmsgpack *map, const char *name,
+                                            const void *data, size_t len);
+extern cmsgpack *cmsgpack_add_array_to_map(cmsgpack *map, const char *name);
+extern cmsgpack *cmsgpack_add_map_to_map(cmsgpack *map, const char *name);
 
 /* Type checking macros/helpers for cJSON parity */
 #define cmsgpack_is_invalid(item) ((item) == NULL)

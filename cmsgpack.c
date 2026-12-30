@@ -370,75 +370,102 @@ static char *print_extended(cmsgpack *item) {
   return str;
 }
 
+typedef struct {
+  FILE *stream;
+  unsigned char *dst;
+  size_t cap;
+  size_t len;
+  int error;
+} encode_sink;
+
+static void sink_write(encode_sink *s, const void *data, size_t n) {
+  if (!n || s->error)
+    return;
+  if (s->stream) {
+    if (fwrite(data, 1, n, s->stream) != n)
+      s->error = 1;
+    return;
+  }
+  if (n > SIZE_MAX - s->len) {
+    s->error = 1;
+    return;
+  }
+  if (s->dst) {
+    if (n > s->cap - s->len) {
+      s->error = 1;
+      return;
+    }
+    memcpy(s->dst + s->len, data, n);
+  }
+  s->len += n;
+}
+
+static void sink_byte(encode_sink *s, uint8_t b) { sink_write(s, &b, 1); }
+
 /* Render number into binary */
-static void encode_number(cmsgpack *item, FILE *stream) {
+static void encode_number(const cmsgpack *item, encode_sink *s) {
   if ((item->type & 255) == CMSGPACK_INT) {
     if (item->type & CMSGPACK_UINT) {
       uint64_t val = item->valueuint;
       if (val <= 127) {
-        uint8_t onum = (uint8_t)val;
-        fwrite(&onum, 1, 1, stream);
+        sink_byte(s, (uint8_t)val);
       } else if (val <= UINT8_MAX) {
-        uint8_t onum = (uint8_t)val;
-        fwrite("\xcc", 1, 1, stream);
-        fwrite(&onum, 1, 1, stream);
+        sink_byte(s, 0xcc);
+        sink_byte(s, (uint8_t)val);
       } else if (val <= UINT16_MAX) {
         uint16_t onum = uint16_to_be((uint16_t)val);
-        fwrite("\xcd", 1, 1, stream);
-        fwrite(&onum, sizeof(onum), 1, stream);
+        sink_byte(s, 0xcd);
+        sink_write(s, &onum, sizeof(onum));
       } else if (val <= UINT32_MAX) {
         uint32_t onum = uint32_to_be((uint32_t)val);
-        fwrite("\xce", 1, 1, stream);
-        fwrite(&onum, sizeof(onum), 1, stream);
+        sink_byte(s, 0xce);
+        sink_write(s, &onum, sizeof(onum));
       } else {
         uint64_t onum = uint64_to_be(val);
-        fwrite("\xcf", 1, 1, stream);
-        fwrite(&onum, sizeof(onum), 1, stream);
+        sink_byte(s, 0xcf);
+        sink_write(s, &onum, sizeof(onum));
       }
       return;
     }
     int64_t val = item->valueint;
     if (val >= 0) {
       if (val <= 127) { /* positive fixint */
-        uint8_t onum = (uint8_t)val;
-        fwrite(&onum, 1, 1, stream);
+        sink_byte(s, (uint8_t)val);
       } else if (val <= UINT8_MAX) { /* uint 8 */
-        uint8_t onum = (uint8_t)val;
-        fwrite("\xcc", 1, 1, stream);
-        fwrite(&onum, 1, 1, stream);
+        sink_byte(s, 0xcc);
+        sink_byte(s, (uint8_t)val);
       } else if (val <= UINT16_MAX) { /* uint 16 */
         uint16_t onum = uint16_to_be((uint16_t)val);
-        fwrite("\xcd", 1, 1, stream);
-        fwrite(&onum, sizeof(uint16_t), 1, stream);
+        sink_byte(s, 0xcd);
+        sink_write(s, &onum, sizeof(uint16_t));
       } else if (val <= UINT32_MAX) { /* uint 32 */
         uint32_t onum = uint32_to_be((uint32_t)val);
-        fwrite("\xce", 1, 1, stream);
-        fwrite(&onum, sizeof(uint32_t), 1, stream);
+        sink_byte(s, 0xce);
+        sink_write(s, &onum, sizeof(uint32_t));
       } else { /* uint 64 */
         uint64_t onum = uint64_to_be((uint64_t)val);
-        fwrite("\xcf", 1, 1, stream);
-        fwrite(&onum, sizeof(uint64_t), 1, stream);
+        sink_byte(s, 0xcf);
+        sink_write(s, &onum, sizeof(uint64_t));
       }
     } else {
       if (val >= -32) { /* negative fixint */
-        int8_t onum = (int8_t)(0xe0 | (val & 0x1f));
-        fwrite(&onum, 1, 1, stream);
+        sink_byte(s, (uint8_t)(0xe0 | (val & 0x1f)));
       } else if (val >= INT8_MIN) { /* int 8 */
         int8_t onum = (int8_t)val;
-        fwrite("\xd0", 1, 1, stream);
-        fwrite(&onum, 1, 1, stream);
+        sink_byte(s, 0xd0);
+        sink_write(s, &onum, 1);
       } else if (val >= INT16_MIN) { /* int 16 */
         int16_t onum = (int16_t)uint16_to_be((uint16_t)val);
-        fwrite("\xd1", 1, 1, stream);
-        fwrite(&onum, sizeof(int16_t), 1, stream);
+        sink_byte(s, 0xd1);
+        sink_write(s, &onum, sizeof(int16_t));
       } else if (val >= INT32_MIN) { /* int 32 */
         int32_t onum = (int32_t)uint32_to_be((uint32_t)val);
-        fwrite("\xd2", 1, 1, stream);
-        fwrite(&onum, sizeof(int32_t), 1, stream);
+        sink_byte(s, 0xd2);
+        sink_write(s, &onum, sizeof(int32_t));
       } else { /* int 64 */
         int64_t onum = (int64_t)uint64_to_be((uint64_t)val);
-        fwrite("\xd3", 1, 1, stream);
-        fwrite(&onum, sizeof(int64_t), 1, stream);
+        sink_byte(s, 0xd3);
+        sink_write(s, &onum, sizeof(int64_t));
       }
     }
   } else if ((item->type & 255) == CMSGPACK_FLOAT) {
@@ -448,106 +475,86 @@ static void encode_number(cmsgpack *item, FILE *stream) {
       uint32_t onum;
       memcpy(&onum, &fval, sizeof(uint32_t));
       onum = uint32_to_be(onum);
-      fwrite("\xca", sizeof(uint8_t), 1, stream);
-      fwrite(&onum, sizeof(uint32_t), 1, stream);
+      sink_byte(s, 0xca);
+      sink_write(s, &onum, sizeof(uint32_t));
     } else { /* float64 */
       double num = item->valuedouble;
       uint64_t onum;
       memcpy(&onum, &num, sizeof(uint64_t));
       onum = uint64_to_be(onum);
-      fwrite("\xcb", sizeof(uint8_t), 1, stream);
-      fwrite(&onum, sizeof(uint64_t), 1, stream);
+      sink_byte(s, 0xcb);
+      sink_write(s, &onum, sizeof(uint64_t));
     }
   }
 }
 
 /* Render blob into binary */
-static void encode_binary(cmsgpack *item, FILE *stream) {
-  size_t num = item->valueuint;
+static void encode_binary(const cmsgpack *item, encode_sink *s) {
+  size_t num = (size_t)item->valueuint;
   if (num <= UINT8_MAX) { /* bin8 */
-    uint8_t onum = (uint8_t)num;
-    fwrite("\xc4", sizeof(uint8_t), 1, stream);
-    fwrite(&onum, sizeof(uint8_t), 1, stream);
-    if (num > 0)
-      fwrite(item->valuebinary, num, 1, stream);
+    sink_byte(s, 0xc4);
+    sink_byte(s, (uint8_t)num);
   } else if (num <= UINT16_MAX) { /* bin16 */
     uint16_t onum = uint16_to_be((uint16_t)num);
-    fwrite("\xc5", sizeof(uint8_t), 1, stream);
-    fwrite(&onum, sizeof(uint16_t), 1, stream);
-    if (num > 0)
-      fwrite(item->valuebinary, num, 1, stream);
+    sink_byte(s, 0xc5);
+    sink_write(s, &onum, sizeof(uint16_t));
   } else { /* bin32 */
     uint32_t onum = uint32_to_be((uint32_t)num);
-    fwrite("\xc6", sizeof(uint8_t), 1, stream);
-    fwrite(&onum, sizeof(uint32_t), 1, stream);
-    if (num > 0)
-      fwrite(item->valuebinary, num, 1, stream);
+    sink_byte(s, 0xc6);
+    sink_write(s, &onum, sizeof(uint32_t));
   }
+  if (num > 0)
+    sink_write(s, item->valuebinary, num);
 }
 
-static void encode_extended(cmsgpack *item, FILE *stream) {
-  size_t num = item->valueuint;
+static void encode_extended(const cmsgpack *item, encode_sink *s) {
+  size_t num = (size_t)item->valueuint;
   if (num == 1 || num == 2 || num == 4 || num == 8 || num == 16) {
     uint8_t onum = num == 1   ? 0xd4
                    : num == 2 ? 0xd5
                    : num == 4 ? 0xd6
                    : num == 8 ? 0xd7
                               : 0xd8;
-    fwrite(&onum, sizeof(uint8_t), 1, stream);
-    fwrite(&item->ext_type, sizeof(uint8_t), 1, stream);
-    if (num > 0)
-      fwrite(item->valuebinary, num, 1, stream);
+    sink_byte(s, onum);
+    sink_write(s, &item->ext_type, 1);
   } else if (num <= UINT8_MAX) { /* ext8 */
-    uint8_t onum = (uint8_t)num;
-    fwrite("\xc7", sizeof(uint8_t), 1, stream);
-    fwrite(&onum, sizeof(uint8_t), 1, stream);
-    fwrite(&item->ext_type, sizeof(uint8_t), 1, stream);
-    if (num > 0)
-      fwrite(item->valuebinary, num, 1, stream);
+    sink_byte(s, 0xc7);
+    sink_byte(s, (uint8_t)num);
+    sink_write(s, &item->ext_type, 1);
   } else if (num <= UINT16_MAX) { /* ext16 */
     uint16_t onum = uint16_to_be((uint16_t)num);
-    fwrite("\xc8", sizeof(uint8_t), 1, stream);
-    fwrite(&onum, sizeof(uint16_t), 1, stream);
-    fwrite(&item->ext_type, sizeof(uint8_t), 1, stream);
-    if (num > 0)
-      fwrite(item->valuebinary, num, 1, stream);
+    sink_byte(s, 0xc8);
+    sink_write(s, &onum, sizeof(uint16_t));
+    sink_write(s, &item->ext_type, 1);
   } else { /* ext32 */
     uint32_t onum = uint32_to_be((uint32_t)num);
-    fwrite("\xc9", sizeof(uint8_t), 1, stream);
-    fwrite(&onum, sizeof(uint32_t), 1, stream);
-    fwrite(&item->ext_type, sizeof(uint8_t), 1, stream);
-    if (num > 0)
-      fwrite(item->valuebinary, num, 1, stream);
+    sink_byte(s, 0xc9);
+    sink_write(s, &onum, sizeof(uint32_t));
+    sink_write(s, &item->ext_type, 1);
   }
+  if (num > 0)
+    sink_write(s, item->valuebinary, num);
 }
 
 /* Render string into binary */
-static void encode_string(cmsgpack *item, FILE *stream) {
+static void encode_string(const cmsgpack *item, encode_sink *s) {
   size_t num = (size_t)item->valueuint;
   if (num < 32) { /* fixstr */
-    uint8_t onum = (uint8_t)(0xa0u | (uint8_t)num);
-    fwrite(&onum, sizeof(uint8_t), 1, stream);
-    if (num > 0)
-      fwrite(item->valuestring, num, 1, stream);
+    sink_byte(s, (uint8_t)(0xa0u | (uint8_t)num));
   } else if (num <= UINT8_MAX) { /* str8 */
-    uint8_t onum = (uint8_t)num;
-    fwrite("\xd9", sizeof(uint8_t), 1, stream);
-    fwrite(&onum, sizeof(uint8_t), 1, stream);
-    if (num > 0)
-      fwrite(item->valuestring, num, 1, stream);
+    sink_byte(s, 0xd9);
+    sink_byte(s, (uint8_t)num);
   } else if (num <= UINT16_MAX) { /* str16 */
     uint16_t onum = uint16_to_be((uint16_t)num);
-    fwrite("\xda", sizeof(uint8_t), 1, stream);
-    fwrite(&onum, sizeof(uint16_t), 1, stream);
-    if (num > 0)
-      fwrite(item->valuestring, num, 1, stream);
+    sink_byte(s, 0xda);
+    sink_write(s, &onum, sizeof(uint16_t));
   } else { /* str32 */
     uint32_t onum = uint32_to_be((uint32_t)num);
-    fwrite("\xdb", sizeof(uint8_t), 1, stream);
-    fwrite(&onum, sizeof(uint32_t), 1, stream);
-    if (num > 0)
-      fwrite(item->valuestring, num, 1, stream);
+    sink_byte(s, 0xdb);
+    sink_write(s, &onum, sizeof(uint32_t));
   }
+  if (num > 0)
+    sink_write(s, item->valuestring, num);
 }
 
 /* Parse the input text into an unescaped cstring, and populate item. */
@@ -619,75 +626,119 @@ static const unsigned char *parse_extended(cmsgpack *item,
   return str + count;
 }
 
+/* encode next UTF-8 sequence for JSON; invalid bytes become \ufffd */
+static size_t json_escape_next(const unsigned char *p, size_t rem,
+                               size_t *consumed, char out[7]) {
+  static const char hex[] = "0123456789abcdef";
+  unsigned char b = p[0];
+  if (b < 0x80) {
+    *consumed = 1;
+    switch (b) {
+    case '\"':
+      out[0] = '\\';
+      out[1] = '\"';
+      return 2;
+    case '\\':
+      out[0] = '\\';
+      out[1] = '\\';
+      return 2;
+    case '\b':
+      out[0] = '\\';
+      out[1] = 'b';
+      return 2;
+    case '\f':
+      out[0] = '\\';
+      out[1] = 'f';
+      return 2;
+    case '\n':
+      out[0] = '\\';
+      out[1] = 'n';
+      return 2;
+    case '\r':
+      out[0] = '\\';
+      out[1] = 'r';
+      return 2;
+    case '\t':
+      out[0] = '\\';
+      out[1] = 't';
+      return 2;
+    default:
+      if (b < 0x20 || b == 0x7f) {
+        out[0] = '\\';
+        out[1] = 'u';
+        out[2] = '0';
+        out[3] = '0';
+        out[4] = hex[b >> 4];
+        out[5] = hex[b & 0x0f];
+        return 6;
+      }
+      out[0] = (char)b;
+      return 1;
+    }
+  }
+  if (b >= 0xc2 && b <= 0xdf && rem >= 2 && (p[1] & 0xc0) == 0x80) {
+    memcpy(out, p, 2);
+    *consumed = 2;
+    return 2;
+  }
+  if (b >= 0xe0 && b <= 0xef && rem >= 3 && (p[1] & 0xc0) == 0x80 &&
+      (p[2] & 0xc0) == 0x80) {
+    uint32_t cp = ((uint32_t)(b & 0x0f) << 12) |
+                  ((uint32_t)(p[1] & 0x3f) << 6) | (p[2] & 0x3f);
+    if (cp >= 0x800 && !(cp >= 0xd800 && cp <= 0xdfff)) {
+      memcpy(out, p, 3);
+      *consumed = 3;
+      return 3;
+    }
+  }
+  if (b >= 0xf0 && b <= 0xf4 && rem >= 4 && (p[1] & 0xc0) == 0x80 &&
+      (p[2] & 0xc0) == 0x80 && (p[3] & 0xc0) == 0x80) {
+    uint32_t cp = ((uint32_t)(b & 0x07) << 18) |
+                  ((uint32_t)(p[1] & 0x3f) << 12) |
+                  ((uint32_t)(p[2] & 0x3f) << 6) | (p[3] & 0x3f);
+    if (cp >= 0x10000 && cp <= 0x10ffff) {
+      memcpy(out, p, 4);
+      *consumed = 4;
+      return 4;
+    }
+  }
+  memcpy(out, "\\ufffd", 6);
+  *consumed = 1;
+  return 6;
+}
+
 /* Render the cstring provided to an escaped version that can be printed. */
 static char *print_string_ptr(const char *str, size_t string_length) {
   const unsigned char *ptr;
   char *ptr2, *out;
   size_t len = 0;
-  unsigned char token;
 
   if (!str)
-    return cmsgpack_strdup("");
+    return cmsgpack_strdup("\"\"");
   ptr = (const unsigned char *)str;
-  for (size_t i = 0; i < string_length; i++, ptr++) {
-    token = *ptr;
-    if (len >= SIZE_MAX - 10) {
-      return 0; /* overflow protection */
-    }
-    len++;
-    if (token != 0 && strchr("\"\\\b\f\n\r\t", token))
-      len++;
-    else if (token < 32)
-      len += 5;
+  for (size_t i = 0; i < string_length;) {
+    char esc[7];
+    size_t consumed = 0;
+    size_t n = json_escape_next(ptr + i, string_length - i, &consumed, esc);
+    if (n > SIZE_MAX - len || len + n > SIZE_MAX - 3)
+      return 0;
+    len += n;
+    i += consumed;
   }
 
-  if (len > SIZE_MAX - 3) {
-    return 0;
-  }
   out = (char *)cmsgpack_malloc(len + 3);
   if (!out)
     return 0;
 
   ptr2 = out;
-  ptr = (const unsigned char *)str;
   *ptr2++ = '\"';
-  for (size_t i = 0; i < string_length; i++) {
-    if ((unsigned char)*ptr > 31 && *ptr != '\"' && *ptr != '\\')
-      *ptr2++ = (char)*ptr++;
-    else {
-      *ptr2++ = '\\';
-      switch (token = *ptr++) {
-      case '\\':
-        *ptr2++ = '\\';
-        break;
-      case '\"':
-        *ptr2++ = '\"';
-        break;
-      case '\b':
-        *ptr2++ = 'b';
-        break;
-      case '\f':
-        *ptr2++ = 'f';
-        break;
-      case '\n':
-        *ptr2++ = 'n';
-        break;
-      case '\r':
-        *ptr2++ = 'r';
-        break;
-      case '\t':
-        *ptr2++ = 't';
-        break;
-      default:
-        *ptr2++ = 'u';
-        *ptr2++ = '0';
-        *ptr2++ = '0';
-        static const char hex[] = "0123456789abcdef";
-        *ptr2++ = hex[token >> 4];
-        *ptr2++ = hex[token & 0x0f];
-        break; /* escape and print */
-      }
-    }
+  for (size_t i = 0; i < string_length;) {
+    char esc[7];
+    size_t consumed = 0;
+    size_t n = json_escape_next(ptr + i, string_length - i, &consumed, esc);
+    memcpy(ptr2, esc, n);
+    ptr2 += n;
+    i += consumed;
   }
   *ptr2++ = '\"';
   *ptr2++ = 0;
@@ -699,33 +750,50 @@ static char *print_string(cmsgpack *item) {
 }
 
 /* Predeclare these prototypes. */
-static const unsigned char *
-parse_value(cmsgpack *item, const unsigned char *value, size_t len, int depth);
+static const unsigned char *parse_value(cmsgpack *item,
+                                        const unsigned char *value, size_t len,
+                                        int depth, size_t *node_budget);
 static char *print_value(cmsgpack *item, int depth, int fmt);
-static void encode_value(cmsgpack *item, FILE *stream);
+static void encode_value(const cmsgpack *item, encode_sink *s);
 static const unsigned char *parse_array(cmsgpack *item,
                                         const unsigned char *value,
-                                        size_t count, size_t len, int depth);
+                                        size_t count, size_t len, int depth,
+                                        size_t *node_budget);
 static char *print_array(cmsgpack *item, int depth, int fmt);
-static void encode_array(cmsgpack *item, FILE *stream);
+static void encode_array(const cmsgpack *item, encode_sink *s);
 static const unsigned char *parse_map(cmsgpack *item,
                                       const unsigned char *value, size_t count,
-                                      size_t len, int depth);
+                                      size_t len, int depth,
+                                      size_t *node_budget);
 static char *print_map(cmsgpack *item, int depth, int fmt);
-static void encode_map(cmsgpack *item, FILE *stream);
+static void encode_map(const cmsgpack *item, encode_sink *s);
 static int validate_value(const cmsgpack *item, int depth);
 
-/* Parse an object - create a new root, and populate. */
-cmsgpack *cmsgpack_parse2(const unsigned char *data, size_t len,
-                          const unsigned char **endptr) {
+static cmsgpack *parse_alloc_item(size_t *node_budget) {
+  if (node_budget) {
+    if (*node_budget == 0)
+      return NULL;
+    (*node_budget)--;
+  }
+  return cmsgpack_new_item();
+}
+
+/* parse an object with an optional DOM node budget (0 = unlimited) */
+cmsgpack *cmsgpack_parse_bounded(const unsigned char *data, size_t len,
+                                 size_t max_nodes,
+                                 const unsigned char **endptr) {
   const unsigned char *end = 0;
-  cmsgpack *c = cmsgpack_new_item();
+  size_t budget = max_nodes;
+  size_t *budget_ptr = max_nodes ? &budget : NULL;
   ep = 0;
+  cmsgpack *c = parse_alloc_item(budget_ptr);
 
-  if (!c)
-    return 0; /* memory fail */
+  if (!c) {
+    ep = data;
+    return 0; /* memory or budget fail */
+  }
 
-  end = parse_value(c, data, len, 0);
+  end = parse_value(c, data, len, 0, budget_ptr);
 
   if (!end) {
     if (!ep)
@@ -738,9 +806,14 @@ cmsgpack *cmsgpack_parse2(const unsigned char *data, size_t len,
   return c;
 }
 
+cmsgpack *cmsgpack_parse2(const unsigned char *data, size_t len,
+                          const unsigned char **endptr) {
+  return cmsgpack_parse_bounded(data, len, 0, endptr);
+}
+
 /* Default options for cmsgpack_parse */
 cmsgpack *cmsgpack_parse(const unsigned char *value, size_t len) {
-  return cmsgpack_parse2(value, len, NULL);
+  return cmsgpack_parse_bounded(value, len, 0, NULL);
 }
 
 /* Render a cmsgpack item/entity/structure to text. */
@@ -757,8 +830,26 @@ void cmsgpack_encode(cmsgpack *item, FILE *stream) {
 int cmsgpack_encode_checked(const cmsgpack *item, FILE *stream) {
   if (!item || !stream || !validate_value(item, 0))
     return 0;
-  encode_value((cmsgpack *)item, stream);
-  return ferror(stream) == 0;
+  encode_sink s = {.stream = stream};
+  encode_value(item, &s);
+  return !s.error && ferror(stream) == 0;
+}
+
+size_t cmsgpack_encode_size(const cmsgpack *item) {
+  if (!item || !validate_value(item, 0))
+    return 0;
+  encode_sink s = {0};
+  encode_value(item, &s);
+  return s.error ? 0 : s.len;
+}
+
+size_t cmsgpack_encode_buffer(const cmsgpack *item, unsigned char *dst,
+                              size_t cap) {
+  if (!item || !dst || !cap || !validate_value(item, 0))
+    return 0;
+  encode_sink s = {.dst = dst, .cap = cap};
+  encode_value(item, &s);
+  return s.error ? 0 : s.len;
 }
 
 static int validate_list(const cmsgpack *first, int depth, int is_map) {
@@ -811,8 +902,9 @@ static int validate_value(const cmsgpack *item, int depth) {
 }
 
 /* Parser core - when encountering text, process appropriately. */
-static const unsigned char *
-parse_value(cmsgpack *item, const unsigned char *value, size_t len, int depth) {
+static const unsigned char *parse_value(cmsgpack *item,
+                                        const unsigned char *value, size_t len,
+                                        int depth, size_t *node_budget) {
   if (depth > CMSGPACK_NESTING_LIMIT) {
     ep = value;
     return 0;
@@ -832,10 +924,12 @@ parse_value(cmsgpack *item, const unsigned char *value, size_t len, int depth) {
   }
 
   if (RANGE(*value, 0x80, 0x8f)) {
-    return parse_map(item, value + 1, (uint8_t)*value & 0xf, len - 1, depth);
+    return parse_map(item, value + 1, (uint8_t)*value & 0xf, len - 1, depth,
+                     node_budget);
   }
   if (RANGE(*value, 0x90, 0x9f)) {
-    return parse_array(item, value + 1, (uint8_t)*value & 0xf, len - 1, depth);
+    return parse_array(item, value + 1, (uint8_t)*value & 0xf, len - 1, depth,
+                       node_budget);
   }
 
   if (RANGE(*value, 0xa0, 0xbf)) {
@@ -1020,22 +1114,26 @@ parse_value(cmsgpack *item, const unsigned char *value, size_t len, int depth) {
   case 0xdc: {
     if (len < 3)
       break;
-    return parse_array(item, value + 3, read_uint16(value + 1), len - 3, depth);
+    return parse_array(item, value + 3, read_uint16(value + 1), len - 3, depth,
+                       node_budget);
   }
   case 0xdd: {
     if (len < 5)
       break;
-    return parse_array(item, value + 5, read_uint32(value + 1), len - 5, depth);
+    return parse_array(item, value + 5, read_uint32(value + 1), len - 5, depth,
+                       node_budget);
   }
   case 0xde: {
     if (len < 3)
       break;
-    return parse_map(item, value + 3, read_uint16(value + 1), len - 3, depth);
+    return parse_map(item, value + 3, read_uint16(value + 1), len - 3, depth,
+                     node_budget);
   }
   case 0xdf: {
     if (len < 5)
       break;
-    return parse_map(item, value + 5, read_uint32(value + 1), len - 5, depth);
+    return parse_map(item, value + 5, read_uint32(value + 1), len - 5, depth,
+                     node_budget);
   }
   }
 
@@ -1084,86 +1182,81 @@ static char *print_value(cmsgpack *item, int depth, int fmt) {
 }
 
 /* Render a value to binary. */
-static void encode_value(cmsgpack *item, FILE *stream) {
-  if (!item)
+static void encode_value(const cmsgpack *item, encode_sink *s) {
+  if (!item || s->error)
     return;
   switch ((item->type) & 255) {
   case CMSGPACK_NIL:
-    fwrite("\xc0", 1, 1, stream);
+    sink_byte(s, 0xc0);
     break;
   case CMSGPACK_BOOL:
-    (item->valueint > 0) ? fwrite("\xc3", 1, 1, stream)
-                         : fwrite("\xc2", 1, 1, stream);
+    sink_byte(s, (item->valueint > 0) ? 0xc3 : 0xc2);
     break;
   case CMSGPACK_INT:
-    encode_number(item, stream);
-    break;
   case CMSGPACK_FLOAT:
-    encode_number(item, stream);
+    encode_number(item, s);
     break;
   case CMSGPACK_BINARY:
-    encode_binary(item, stream);
+    encode_binary(item, s);
     break;
   case CMSGPACK_STRING:
-    encode_string(item, stream);
+    encode_string(item, s);
     break;
   case CMSGPACK_ARRAY:
-    encode_array(item, stream);
+    encode_array(item, s);
     break;
   case CMSGPACK_MAP:
-    encode_map(item, stream);
+    encode_map(item, s);
     break;
   case CMSGPACK_EXT:
-    encode_extended(item, stream);
+    encode_extended(item, s);
     break;
   }
 }
 
 /* Render array into binary */
-static void encode_array(cmsgpack *item, FILE *stream) {
+static void encode_array(const cmsgpack *item, encode_sink *s) {
   size_t num = 0;
-  for (cmsgpack *cursor = item->child; cursor; cursor = cursor->next)
+  for (const cmsgpack *cursor = item->child; cursor; cursor = cursor->next)
     num++;
   if (num < 16) { /* fixarray */
-    uint8_t onum = (uint8_t)(0x90u | (uint8_t)num);
-    fwrite(&onum, sizeof(uint8_t), 1, stream);
+    sink_byte(s, (uint8_t)(0x90u | (uint8_t)num));
   } else if (num <= UINT16_MAX) { /* array 16 */
     uint16_t onum = uint16_to_be((uint16_t)num);
-    fwrite("\xdc", sizeof(uint8_t), 1, stream);
-    fwrite(&onum, sizeof(uint16_t), 1, stream);
+    sink_byte(s, 0xdc);
+    sink_write(s, &onum, sizeof(uint16_t));
   } else { /* array32 */
     uint32_t onum = uint32_to_be((uint32_t)num);
-    fwrite("\xdd", sizeof(uint8_t), 1, stream);
-    fwrite(&onum, sizeof(uint32_t), 1, stream);
+    sink_byte(s, 0xdd);
+    sink_write(s, &onum, sizeof(uint32_t));
   }
-  cmsgpack *child = item->child;
-  while (child) {
-    encode_value(child, stream);
+  const cmsgpack *child = item->child;
+  while (child && !s->error) {
+    encode_value(child, s);
     child = child->next;
   }
 }
 
 /* Render map into binary */
-static void encode_map(cmsgpack *item, FILE *stream) {
+static void encode_map(const cmsgpack *item, encode_sink *s) {
   size_t num = 0;
-  for (cmsgpack *cursor = item->child; cursor; cursor = cursor->next)
+  for (const cmsgpack *cursor = item->child; cursor; cursor = cursor->next)
     num++;
   if (num < 16) { /* fixmap */
-    uint8_t onum = (uint8_t)(0x80u | (uint8_t)num);
-    fwrite(&onum, sizeof(uint8_t), 1, stream);
+    sink_byte(s, (uint8_t)(0x80u | (uint8_t)num));
   } else if (num <= UINT16_MAX) { /* map16 */
     uint16_t onum = uint16_to_be((uint16_t)num);
-    fwrite("\xde", sizeof(uint8_t), 1, stream);
-    fwrite(&onum, sizeof(uint16_t), 1, stream);
+    sink_byte(s, 0xde);
+    sink_write(s, &onum, sizeof(uint16_t));
   } else { /* map32 */
     uint32_t onum = uint32_to_be((uint32_t)num);
-    fwrite("\xdf", sizeof(uint8_t), 1, stream);
-    fwrite(&onum, sizeof(uint32_t), 1, stream);
+    sink_byte(s, 0xdf);
+    sink_write(s, &onum, sizeof(uint32_t));
   }
-  cmsgpack *child = item->child;
-  while (child) {
-    encode_value(child->key, stream);
-    encode_value(child, stream);
+  const cmsgpack *child = item->child;
+  while (child && !s->error) {
+    encode_value(child->key, s);
+    encode_value(child, s);
     child = child->next;
   }
 }
@@ -1171,7 +1264,8 @@ static void encode_map(cmsgpack *item, FILE *stream) {
 /* Build an array from input text. */
 static const unsigned char *parse_array(cmsgpack *item,
                                         const unsigned char *value,
-                                        size_t count, size_t len, int depth) {
+                                        size_t count, size_t len, int depth,
+                                        size_t *node_budget) {
   cmsgpack *child;
   size_t num = 0;
   const unsigned char *start = value;
@@ -1179,26 +1273,35 @@ static const unsigned char *parse_array(cmsgpack *item,
   item->type = CMSGPACK_ARRAY;
 
   if (count == 0)
-    return value; /* empty array. */
+    return value; /* empty array */
+  if (count > len || (node_budget && count > *node_budget)) {
+    ep = value;
+    return 0; /* impossible count or exceeds node budget */
+  }
 
-  item->child = child = cmsgpack_new_item();
-  if (!item->child)
-    return 0;                                        /* memory fail */
-  value = parse_value(child, value, len, depth + 1); /* get the value. */
+  item->child = child = parse_alloc_item(node_budget);
+  if (!item->child) {
+    ep = value;
+    return 0; /* memory or budget fail */
+  }
+  value = parse_value(child, value, len, depth + 1, node_budget);
   if (!value)
     return 0;
   num++;
 
   while (num < count) {
     cmsgpack *new_item;
-    if (!(new_item = cmsgpack_new_item()))
-      return 0; /* memory fail */
+    if (!(new_item = parse_alloc_item(node_budget))) {
+      ep = value;
+      return 0; /* memory or budget fail */
+    }
     child->next = new_item;
     new_item->prev = child;
     child = new_item;
-    value = parse_value(child, value, len - (size_t)(value - start), depth + 1);
+    value = parse_value(child, value, len - (size_t)(value - start), depth + 1,
+                        node_budget);
     if (!value)
-      return 0; /* memory fail */
+      return 0;
     num++;
   }
 
@@ -1291,10 +1394,11 @@ static char *print_array(cmsgpack *item, int depth, int fmt) {
   return out;
 }
 
-/* Build an map from the input. */
+/* Build a map from the input. */
 static const unsigned char *parse_map(cmsgpack *item,
                                       const unsigned char *value, size_t count,
-                                      size_t len, int depth) {
+                                      size_t len, int depth,
+                                      size_t *node_budget) {
   cmsgpack *child, *key;
   size_t num = 0;
   const unsigned char *start = value;
@@ -1302,39 +1406,51 @@ static const unsigned char *parse_map(cmsgpack *item,
   item->type = CMSGPACK_MAP;
 
   if (count == 0)
-    return value; /* empty array. */
+    return value; /* empty map */
+  if (count > len / 2 || (node_budget && count > *node_budget / 2)) {
+    ep = value;
+    return 0; /* impossible pair count or exceeds node budget */
+  }
 
-  item->child = child = cmsgpack_new_item();
-  if (!child)
+  item->child = child = parse_alloc_item(node_budget);
+  if (!child) {
+    ep = value;
     return 0;
-  child->key = key = cmsgpack_new_item();
-  if (!key)
+  }
+  child->key = key = parse_alloc_item(node_budget);
+  if (!key) {
+    ep = value;
     return 0;
-  value = parse_value(key, value, len, depth + 1);
+  }
+  value = parse_value(key, value, len, depth + 1, node_budget);
   if (!value)
     return 0;
-  value = parse_value(child, value, len - (size_t)(value - start),
-                      depth + 1); /* get the value. */
+  value = parse_value(child, value, len - (size_t)(value - start), depth + 1,
+                      node_budget);
   if (!value)
     return 0;
   num++;
 
   while (num < count) {
     cmsgpack *new_item, *new_key;
-    if (!(new_item = cmsgpack_new_item()))
-      return 0; /* memory fail */
+    if (!(new_item = parse_alloc_item(node_budget))) {
+      ep = value;
+      return 0;
+    }
     child->next = new_item;
     new_item->prev = child;
     child = new_item;
-    if (!(new_key = cmsgpack_new_item()))
-      return 0; /* memory fail */
+    if (!(new_key = parse_alloc_item(node_budget))) {
+      ep = value;
+      return 0;
+    }
     child->key = new_key;
-    value =
-        parse_value(new_key, value, len - (size_t)(value - start), depth + 1);
+    value = parse_value(new_key, value, len - (size_t)(value - start),
+                        depth + 1, node_budget);
     if (!value)
       return 0;
-    value = parse_value(child, value, len - (size_t)(value - start),
-                        depth + 1); /* get the value. */
+    value = parse_value(child, value, len - (size_t)(value - start), depth + 1,
+                        node_budget);
     if (!value)
       return 0;
     num++;
@@ -1342,7 +1458,7 @@ static const unsigned char *parse_map(cmsgpack *item,
 
   if (count == num) {
     item->child->prev = child;
-    return value; /* end of array */
+    return value; /* end of map */
   }
   ep = value;
   return 0; /* malformed. */
@@ -1616,6 +1732,32 @@ static cmsgpack *add_created_item_to_map(cmsgpack *map, const char *name,
   return item;
 }
 
+int cmsgpack_get_int(const cmsgpack *item, int64_t *out) {
+  if (!item || !out || (item->type & 255) != CMSGPACK_INT)
+    return 0;
+  if (item->type & CMSGPACK_UINT) {
+    if (item->valueuint > (uint64_t)INT64_MAX)
+      return 0;
+    *out = (int64_t)item->valueuint;
+    return 1;
+  }
+  *out = item->valueint;
+  return 1;
+}
+
+int cmsgpack_get_uint(const cmsgpack *item, uint64_t *out) {
+  if (!item || !out || (item->type & 255) != CMSGPACK_INT)
+    return 0;
+  if (item->type & CMSGPACK_UINT) {
+    *out = item->valueuint;
+    return 1;
+  }
+  if (item->valueint < 0)
+    return 0;
+  *out = (uint64_t)item->valueint;
+  return 1;
+}
+
 cmsgpack *cmsgpack_add_nil_to_map(cmsgpack *map, const char *name) {
   return add_created_item_to_map(map, name, cmsgpack_create_nil());
 }
@@ -1628,6 +1770,14 @@ cmsgpack *cmsgpack_add_false_to_map(cmsgpack *map, const char *name) {
 cmsgpack *cmsgpack_add_bool_to_map(cmsgpack *map, const char *name, int value) {
   return add_created_item_to_map(map, name, cmsgpack_create_bool(value));
 }
+cmsgpack *cmsgpack_add_int_to_map(cmsgpack *map, const char *name,
+                                  int64_t value) {
+  return add_created_item_to_map(map, name, cmsgpack_create_int(value));
+}
+cmsgpack *cmsgpack_add_uint_to_map(cmsgpack *map, const char *name,
+                                   uint64_t value) {
+  return add_created_item_to_map(map, name, cmsgpack_create_uint(value));
+}
 cmsgpack *cmsgpack_add_number_to_map(cmsgpack *map, const char *name,
                                      double value) {
   return add_created_item_to_map(map, name, cmsgpack_create_number(value));
@@ -1635,6 +1785,16 @@ cmsgpack *cmsgpack_add_number_to_map(cmsgpack *map, const char *name,
 cmsgpack *cmsgpack_add_string_to_map(cmsgpack *map, const char *name,
                                      const char *value) {
   return add_created_item_to_map(map, name, cmsgpack_create_string(value));
+}
+cmsgpack *cmsgpack_add_binary_to_map(cmsgpack *map, const char *name,
+                                     const void *data, size_t len) {
+  return add_created_item_to_map(map, name, cmsgpack_create_binary(data, len));
+}
+cmsgpack *cmsgpack_add_array_to_map(cmsgpack *map, const char *name) {
+  return add_created_item_to_map(map, name, cmsgpack_create_array());
+}
+cmsgpack *cmsgpack_add_map_to_map(cmsgpack *map, const char *name) {
+  return add_created_item_to_map(map, name, cmsgpack_create_map());
 }
 
 cmsgpack *cmsgpack_detach_item_from_array(cmsgpack *array, int which) {

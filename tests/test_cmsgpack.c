@@ -204,12 +204,162 @@ static void test_invalid_and_numbers(void) {
   cmsgpack_delete(number);
 }
 
+static void test_buffer_encode_helpers_and_bounds(void) {
+  cmsgpack *root = cmsgpack_create_map();
+  assert(root);
+  assert(cmsgpack_add_int_to_map(root, "neg", -42));
+  assert(cmsgpack_add_uint_to_map(root, "big", UINT64_MAX));
+  assert(cmsgpack_add_uint_to_map(root, "small", 7));
+  const unsigned char bin[] = {0xde, 0xad, 0xbe, 0xef};
+  assert(cmsgpack_add_binary_to_map(root, "bin", bin, sizeof(bin)));
+  cmsgpack *arr = cmsgpack_add_array_to_map(root, "arr");
+  assert(arr && cmsgpack_add_item_to_array(arr, cmsgpack_create_string("ok")));
+  cmsgpack *sub = cmsgpack_add_map_to_map(root, "sub");
+  assert(sub && cmsgpack_add_bool_to_map(sub, "flag", 1));
+
+  size_t need = cmsgpack_encode_size(root);
+  assert(need > 0);
+  unsigned char buf[256];
+  assert(need <= sizeof(buf));
+  assert(cmsgpack_encode_size(NULL) == 0);
+  assert(cmsgpack_encode_buffer(NULL, buf, sizeof(buf)) == 0);
+  assert(cmsgpack_encode_buffer(root, NULL, sizeof(buf)) == 0);
+  assert(cmsgpack_encode_buffer(root, buf, 0) == 0);
+  assert(cmsgpack_encode_buffer(root, buf, need - 1) == 0);
+  size_t written = cmsgpack_encode_buffer(root, buf, need);
+  assert(written == need);
+
+  /* invalid item rejected by size and buffer encoders */
+  cmsgpack *invalid = cmsgpack_create_binary(NULL, 0);
+  assert(invalid);
+  invalid->valueuint = 1;
+  assert(cmsgpack_encode_size(invalid) == 0);
+  assert(cmsgpack_encode_buffer(invalid, buf, sizeof(buf)) == 0);
+  invalid->valueuint = 0;
+  cmsgpack_delete(invalid);
+
+  /* compare byte-for-byte with FILE* encoder */
+  size_t stream_len = 0;
+  unsigned char *stream_buf = encode(root, &stream_len);
+  assert(stream_len == written && memcmp(stream_buf, buf, written) == 0);
+  free(stream_buf);
+
+  /* roundtrip + exact node budget (1 root + 12 entries + 1 arr item + 2 sub) */
+  const unsigned char *end = NULL;
+  assert(cmsgpack_parse_bounded(buf, written, 15, NULL) == NULL);
+  cmsgpack *parsed = cmsgpack_parse_bounded(buf, written, 16, &end);
+  assert(parsed && end == buf + written);
+  int64_t si = 0;
+  uint64_t ui = 0;
+  assert(cmsgpack_get_int(cmsgpack_get_map_item(parsed, "neg"), &si) &&
+         si == -42);
+  assert(!cmsgpack_get_uint(cmsgpack_get_map_item(parsed, "neg"), &ui));
+  assert(cmsgpack_get_uint(cmsgpack_get_map_item(parsed, "big"), &ui) &&
+         ui == UINT64_MAX);
+  assert(!cmsgpack_get_int(cmsgpack_get_map_item(parsed, "big"), &si));
+  assert(cmsgpack_get_uint(cmsgpack_get_map_item(parsed, "small"), &ui) &&
+         ui == 7);
+  assert(cmsgpack_get_int(cmsgpack_get_map_item(parsed, "small"), &si) &&
+         si == 7);
+  cmsgpack_delete(parsed);
+  cmsgpack_delete(root);
+
+  /* integer getter boundary and type checks */
+  assert(!cmsgpack_get_int(NULL, &si));
+  assert(!cmsgpack_get_uint(NULL, &ui));
+  cmsgpack *v_min = cmsgpack_create_int(INT64_MIN);
+  cmsgpack *v_zero = cmsgpack_create_int(0);
+  cmsgpack *v_max = cmsgpack_create_uint((uint64_t)INT64_MAX);
+  cmsgpack *v_over = cmsgpack_create_uint((uint64_t)INT64_MAX + 1);
+  cmsgpack *v_flt = cmsgpack_create_float(1.5);
+  assert(v_min && v_zero && v_max && v_over && v_flt);
+  assert(!cmsgpack_get_int(v_min, NULL) && !cmsgpack_get_uint(v_max, NULL));
+  assert(cmsgpack_get_int(v_min, &si) && si == INT64_MIN);
+  assert(!cmsgpack_get_uint(v_min, &ui));
+  assert(cmsgpack_get_int(v_zero, &si) && si == 0);
+  assert(cmsgpack_get_uint(v_zero, &ui) && ui == 0);
+  assert(cmsgpack_get_int(v_max, &si) && si == INT64_MAX);
+  assert(cmsgpack_get_uint(v_max, &ui) && ui == (uint64_t)INT64_MAX);
+  assert(!cmsgpack_get_int(v_over, &si));
+  assert(cmsgpack_get_uint(v_over, &ui) && ui == (uint64_t)INT64_MAX + 1);
+  assert(!cmsgpack_get_int(v_flt, &si) && !cmsgpack_get_uint(v_flt, &ui));
+  cmsgpack_delete(v_min);
+  cmsgpack_delete(v_zero);
+  cmsgpack_delete(v_max);
+  cmsgpack_delete(v_over);
+  cmsgpack_delete(v_flt);
+
+  /* upfront node budget enforcement and early truncation guards */
+  static const unsigned char scalar[] = {0xc0};
+  cmsgpack *s = cmsgpack_parse_bounded(scalar, sizeof(scalar), 1, NULL);
+  assert(s && cmsgpack_is_nil(s));
+  cmsgpack_delete(s);
+
+  static const unsigned char arr3[] = {0x93, 1, 2, 3};
+  assert(cmsgpack_parse_bounded(arr3, sizeof(arr3), 3, NULL) == NULL);
+  assert(cmsgpack_get_error_ptr() == arr3 + 1);
+  cmsgpack *pa = cmsgpack_parse_bounded(arr3, sizeof(arr3), 4, NULL);
+  assert(pa && cmsgpack_get_array_size(pa) == 3);
+  cmsgpack_delete(pa);
+
+  static const unsigned char map2[] = {0x82, 0xa1, 'a', 1, 0xa1, 'b', 2};
+  assert(cmsgpack_parse_bounded(map2, sizeof(map2), 4, NULL) == NULL);
+  assert(cmsgpack_get_error_ptr() == map2 + 1);
+  cmsgpack *pm = cmsgpack_parse_bounded(map2, sizeof(map2), 5, NULL);
+  assert(pm && cmsgpack_get_array_size(pm) == 2);
+  cmsgpack_delete(pm);
+
+  static const unsigned char huge_array[] = {0xdd, 0x7f, 0xff, 0xff, 0xff};
+  static const unsigned char huge_map[] = {0xdf, 0x7f, 0xff, 0xff, 0xff};
+  assert(cmsgpack_parse(huge_array, sizeof(huge_array)) == NULL);
+  assert(cmsgpack_parse(huge_map, sizeof(huge_map)) == NULL);
+
+  /* strict UTF-8 and 0x7f escaping in JSON output */
+  static const unsigned char utf8_msg[] = {0xad, 'a',  0x7f, 0xc3, 0xa9,
+                                           0xc0, 0xaf, 0xed, 0xa0, 0x80,
+                                           0xf0, 0x9f, 0x98, 0x80};
+  cmsgpack *u = cmsgpack_parse(utf8_msg, sizeof(utf8_msg));
+  assert(u);
+  char *js = cmsgpack_print_unformatted(u);
+  assert(js &&
+         strcmp(js, "\"a\\u007f\xc3\xa9\\ufffd\\ufffd\\ufffd\\ufffd\\ufffd"
+                    "\xf0\x9f\x98\x80\"") == 0);
+  cmsgpack_free(js);
+  cmsgpack_delete(u);
+
+  static const unsigned char utf8_edge[] = {
+      0xb2, 0xe2, 0x82, 0xac, 0xe0, 0x80, 0x80, 0xf0, 0x80, 0x80,
+      0x80, 0xf4, 0x90, 0x80, 0x80, 0x80, 0xf0, 0x9f, 0x98};
+  u = cmsgpack_parse(utf8_edge, sizeof(utf8_edge));
+  assert(u);
+  js = cmsgpack_print_unformatted(u);
+  assert(js && strcmp(js, "\"\xe2\x82\xac"
+                          "\\ufffd\\ufffd\\ufffd"
+                          "\\ufffd\\ufffd\\ufffd\\ufffd"
+                          "\\ufffd\\ufffd\\ufffd\\ufffd"
+                          "\\ufffd"
+                          "\\ufffd\\ufffd\\ufffd\"") == 0);
+  cmsgpack_free(js);
+  cmsgpack_delete(u);
+
+  /* empty string with NULL pointer still prints valid JSON */
+  cmsgpack *null_str = cmsgpack_create_string("");
+  assert(null_str);
+  cmsgpack_free(null_str->valuestring);
+  null_str->valuestring = NULL;
+  js = cmsgpack_print_unformatted(null_str);
+  assert(js && strcmp(js, "\"\"") == 0);
+  cmsgpack_free(js);
+  cmsgpack_delete(null_str);
+}
+
 int main(void) {
   test_wire_types();
   test_truncation();
   test_construction_and_ownership();
   test_allocators();
   test_invalid_and_numbers();
+  test_buffer_encode_helpers_and_bounds();
   puts("all cmsgpack tests passed");
   return 0;
 }

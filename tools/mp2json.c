@@ -1,152 +1,9 @@
 #include <stdio.h>
 #include <stdlib.h>
-#include <string.h>
 
-#include "cJSON.h"
 #include "cmsgpack.h"
-#include "hexcodec.h"
 
-static cJSON *to_json(cmsgpack *item, int recurse) {
-  cJSON *newitem, *newchild, *nptr = 0;
-  cmsgpack *cptr;
-
-  if (!item)
-    return 0;
-
-  newitem = cJSON_CreateNull();
-  if (!newitem)
-    return 0;
-
-  switch (item->type & 255) {
-  case CMSGPACK_NIL:
-    break;
-  case CMSGPACK_BOOL: {
-    newitem->type = (item->valueint > 0) ? cJSON_True : cJSON_False;
-    break;
-  }
-  case CMSGPACK_FLOAT: {
-    newitem->type = cJSON_Number;
-    cJSON_SetNumberValue(newitem, item->valuedouble);
-    break;
-  }
-  case CMSGPACK_INT: {
-    newitem->type = cJSON_Number;
-    cJSON_SetNumberValue(newitem, (item->type & CMSGPACK_UINT)
-                                      ? (double)item->valueuint
-                                      : (double)item->valueint);
-    break;
-  }
-  case CMSGPACK_EXT: {
-    newitem->type = cJSON_Object;
-    if (!cJSON_AddNumberToObject(newitem, "etype", item->ext_type)) {
-      cJSON_Delete(newitem);
-      return NULL;
-    }
-    cJSON *data = cJSON_CreateNull();
-    if (data) {
-      data->type = cJSON_String;
-      if (item->valueuint > (SIZE_MAX - 1) / 2) {
-        cJSON_Delete(data);
-        cJSON_Delete(newitem);
-        return NULL;
-      }
-      data->valuestring = calloc((size_t)item->valueuint * 2 + 1, 1);
-      if (data->valuestring) {
-        hex_encode((unsigned char *)data->valuestring, item->valuebinary,
-                   (size_t)item->valueuint);
-      } else {
-        cJSON_Delete(data);
-        cJSON_Delete(newitem);
-        return NULL;
-      }
-      if (!cJSON_AddItemToObject(newitem, "data", data)) {
-        cJSON_Delete(data);
-        cJSON_Delete(newitem);
-        return NULL;
-      }
-    }
-    break;
-  }
-  case CMSGPACK_BINARY: {
-    newitem->type = cJSON_String;
-    if (item->valueuint > (SIZE_MAX - 1) / 2) {
-      cJSON_Delete(newitem);
-      return NULL;
-    }
-    newitem->valuestring = calloc((size_t)item->valueuint * 2 + 1, 1);
-    if (newitem->valuestring) {
-      hex_encode((unsigned char *)newitem->valuestring, item->valuebinary,
-                 (size_t)item->valueuint);
-    } else {
-      cJSON_Delete(newitem);
-      return NULL;
-    }
-    break;
-  }
-  case CMSGPACK_STRING: {
-    newitem->type = cJSON_String;
-    if (item->valueuint > SIZE_MAX - 1) {
-      cJSON_Delete(newitem);
-      return NULL;
-    }
-    newitem->valuestring = calloc((size_t)item->valueuint + 1, 1);
-    if (newitem->valuestring) {
-      memcpy(newitem->valuestring, item->valuestring, (size_t)item->valueuint);
-    } else {
-      cJSON_Delete(newitem);
-      return NULL;
-    }
-    break;
-  }
-  case CMSGPACK_ARRAY: {
-    newitem->type = cJSON_Array;
-    break;
-  }
-  case CMSGPACK_MAP: {
-    newitem->type = cJSON_Object;
-    break;
-  }
-  }
-
-  if (item->key) {
-    if ((item->key->type & 255) != CMSGPACK_STRING || !item->key->valuestring ||
-        memchr(item->key->valuestring, '\0', (size_t)item->key->valueuint)) {
-      cJSON_Delete(newitem);
-      return NULL;
-    }
-    newitem->string = strdup(item->key->valuestring);
-    if (!newitem->string) {
-      cJSON_Delete(newitem);
-      return NULL;
-    }
-  }
-
-  if (!recurse)
-    return newitem;
-
-  cptr = item->child;
-  while (cptr) {
-    newchild = to_json(cptr, 1);
-    if (!newchild) {
-      cJSON_Delete(newitem);
-      return 0;
-    }
-    if (nptr) {
-      nptr->next = newchild;
-      newchild->prev = nptr;
-      nptr = newchild;
-    } else {
-      newitem->child = newchild;
-      nptr = newchild;
-    }
-    cptr = cptr->next;
-  }
-  if (newitem->child)
-    newitem->child->prev = nptr;
-  return newitem;
-}
-
-int cmsgpack_unpack(cmsgpack **L, const unsigned char *buf, size_t len) {
+static int cmsgpack_unpack(cmsgpack **L, const unsigned char *buf, size_t len) {
   if (!L || (!buf && len > 0))
     return -1;
   *L = NULL;
@@ -225,14 +82,10 @@ int main(int argc, char *argv[]) {
     }
   }
   if (mp) {
-    cJSON *k = to_json(mp, 1);
-    if (k) {
-      char *p = cJSON_Print(k);
-      if (p) {
-        fprintf(stdout, "%s\n", p);
-        cJSON_free(p);
-      }
-      cJSON_Delete(k);
+    char *p = cmsgpack_print(mp);
+    if (p) {
+      fprintf(stdout, "%s\n", p);
+      cmsgpack_free(p);
     } else {
       cmsgpack_delete(mp);
       free(buf);
@@ -240,8 +93,6 @@ int main(int argc, char *argv[]) {
     }
     cmsgpack_delete(mp);
   }
-  if (buf)
-    free(buf);
-
+  free(buf);
   return 0;
 }
